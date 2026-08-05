@@ -522,11 +522,7 @@ mod imp {
 mod imp {
     use std::ffi::c_void;
 
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
@@ -537,57 +533,22 @@ mod imp {
         SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
     };
 
-    /// `CF_UNICODETEXT`. Spelled out because which module re-exports the
-    /// clipboard-format constants has moved between `windows` releases; the
-    /// value is frozen in the Windows SDK.
-    const CF_UNICODETEXT: u32 = 13;
-
     /// Modifiers that would corrupt a synthetic Ctrl+V if the user is still
     /// physically holding them — most realistically Alt, since the default
     /// push-to-talk trigger is Alt+Space.
     const CONFLICTING_MODIFIERS: [VIRTUAL_KEY; 4] = [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN];
 
-    /// Put text on the clipboard as UTF-16.
+    /// Put text on the clipboard as CF_UNICODETEXT.
     ///
-    /// Ownership subtlety: on success the system takes the `HGLOBAL`, so it must
-    /// NOT be freed here. It is only released on the failure paths, before
-    /// `SetClipboardData` has accepted it.
+    /// Delegated to `clipboard-win` rather than hand-rolled: the Win32 clipboard
+    /// is a process-wide lock that any other application can be holding when we
+    /// ask for it, so a correct implementation has to retry `OpenClipboard`
+    /// rather than fail on the first attempt — and it has to get the `HGLOBAL`
+    /// ownership transfer right (the system takes the handle on success, but not
+    /// on failure). `set_clipboard` does both.
     pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
-        let mut utf16: Vec<u16> = text.encode_utf16().collect();
-        utf16.push(0); // clipboard text is NUL-terminated
-        let bytes = utf16.len() * std::mem::size_of::<u16>();
-
-        unsafe {
-            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
-
-            // Everything from here to CloseClipboard must not early-return
-            // without closing, or the clipboard stays locked process-wide.
-            let result = (|| -> Result<(), String> {
-                EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
-
-                let hmem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes)
-                    .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
-                let dst = GlobalLock(hmem);
-                if dst.is_null() {
-                    let _ = windows::Win32::System::Memory::GlobalFree(Some(hmem));
-                    return Err("GlobalLock failed".into());
-                }
-                std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst as *mut u16, utf16.len());
-                let _ = GlobalUnlock(hmem);
-
-                match SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))) {
-                    // The clipboard now owns hmem — do not free it.
-                    Ok(_) => Ok(()),
-                    Err(e) => {
-                        let _ = windows::Win32::System::Memory::GlobalFree(Some(hmem));
-                        Err(format!("SetClipboardData failed: {e}"))
-                    }
-                }
-            })();
-
-            let _ = CloseClipboard();
-            result
-        }
+        clipboard_win::set_clipboard(clipboard_win::formats::Unicode, text)
+            .map_err(|e| format!("clipboard write failed: {e}"))
     }
 
     /// Paste into the foreground window by synthesising Ctrl+V.

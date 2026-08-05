@@ -25,7 +25,7 @@
 //! If setup fails this source logs, emits a warning to the frontend, and exits
 //! cleanly — the meeting continues mic-only, same as macOS.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -280,8 +280,11 @@ fn run(tx: UnboundedSender<Vec<i16>>, running: Arc<AtomicBool>, app: &AppHandle)
         // Keep the endpoint's clock running for as long as we capture (see the
         // module docs) — without this an idle machine yields zero packets and
         // the far side sounds permanently silent.
-        let frames = Arc::new(AtomicU64::new(0));
         let keeper = spawn_silence_keeper(running.clone());
+
+        // Plain counter, not an atomic: unlike the macOS tap (whose IOProc runs
+        // on a Core Audio thread) everything here happens on this one thread.
+        let mut frames: u64 = 0;
 
         let mut resampler = LinearResampler::new(in_rate, TARGET_SAMPLE_RATE);
         let mut mono: Vec<f32> = Vec::new();
@@ -318,7 +321,7 @@ fn run(tx: UnboundedSender<Vec<i16>>, running: Arc<AtomicBool>, app: &AppHandle)
 
                 let n = num_frames as usize;
                 if n > 0 {
-                    frames.fetch_add(n as u64, Ordering::Relaxed);
+                    frames += n as u64;
                     mono.clear();
                     mono.reserve(n);
                     if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
@@ -347,7 +350,7 @@ fn run(tx: UnboundedSender<Vec<i16>>, running: Arc<AtomicBool>, app: &AppHandle)
 
             if !checked && started_at.elapsed() >= Duration::from_secs(3) {
                 checked = true;
-                if frames.load(Ordering::Relaxed) == 0 {
+                if frames == 0 {
                     log::warn!("[system] loopback delivered no frames in 3s");
                     let _ = app.emit(
                         "meeting://warning",
@@ -362,7 +365,8 @@ fn run(tx: UnboundedSender<Vec<i16>>, running: Arc<AtomicBool>, app: &AppHandle)
         }
 
         let _ = client.Stop();
-        drop(keeper);
+        // The keeper watches the same `running` flag, so this is a short wait.
+        let _ = keeper.join();
     }
     Ok(())
 }
