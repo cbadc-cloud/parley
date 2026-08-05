@@ -7,6 +7,7 @@ import { isTauri } from "../lib/tauriEvents";
 import { broadcastSettings } from "../lib/settingsSync";
 import { log } from "../lib/log";
 import type { VoiceTypingMode, VoiceTypingShortcut } from "../lib/types";
+import { altSpaceLabel, isWindows, modifierSymbols } from "../lib/platform";
 import { Button } from "@/components/ui/button";
 
 interface HotkeyStatus {
@@ -30,6 +31,25 @@ const MODIFIER_LABEL_KEYS: Record<ModifierId, TranslationKey> = {
   "right-command": "settings.voiceTyping.shortcut.right-command",
   "right-control": "settings.voiceTyping.shortcut.right-control",
 };
+
+/** Windows labels the same physical keys differently — Right Alt / Win / Ctrl —
+ *  and ⌥⌘⌃ mean nothing on a PC keyboard, so the chips get their own strings. */
+const WINDOWS_MODIFIER_LABEL_KEYS: Partial<Record<ModifierId, TranslationKey>> = {
+  "right-option": "settings.voiceTyping.shortcut.win.right-option",
+  "right-command": "settings.voiceTyping.shortcut.win.right-command",
+  "right-control": "settings.voiceTyping.shortcut.win.right-control",
+};
+
+function modifierLabelKey(id: ModifierId): TranslationKey {
+  return (isWindows() && WINDOWS_MODIFIER_LABEL_KEYS[id]) || MODIFIER_LABEL_KEYS[id];
+}
+
+/** The chips actually offered on this platform. `fn` is dropped on Windows:
+ *  laptop fn keys are handled in keyboard firmware and never reach the OS, so
+ *  a chip for it could only ever be a dead end. */
+const AVAILABLE_MODIFIER_IDS: readonly ModifierId[] = isWindows()
+  ? MODIFIER_IDS.filter((id) => id !== "fn")
+  : MODIFIER_IDS;
 
 const isModifierId = (s: string): s is ModifierId =>
   (MODIFIER_IDS as readonly string[]).includes(s);
@@ -69,12 +89,9 @@ const LEFT_MODIFIER_CODES = new Set([
   "ShiftRight",
 ]);
 
-const MOD_SYMBOL: Record<string, string> = {
-  super: "⌘",
-  control: "⌃",
-  alt: "⌥",
-  shift: "⇧",
-};
+/** Key-cap glyphs for the current platform (⌘⌃⌥⇧ on macOS, spelled out on
+ *  Windows — see lib/platform.ts). */
+const MOD_SYMBOL: Record<string, string> = modifierSymbols();
 
 /** Human label for a W3C KeyboardEvent.code token. */
 function keyLabel(code: string): string {
@@ -112,7 +129,7 @@ function keyLabel(code: string): string {
 
 /** Render the stored shortcut id as mac-style key caps, e.g. "⌃ ⇧ D". */
 export function shortcutCaps(shortcut: string, t: (k: TranslationKey) => string): string {
-  if (shortcut === "alt-space") return "⌥ Space";
+  if (shortcut === "alt-space") return altSpaceLabel();
   if (isModifierId(shortcut)) return t(MODIFIER_LABEL_KEYS[shortcut]);
   if (shortcut.startsWith("combo:")) {
     return shortcut
@@ -501,7 +518,7 @@ export const VoiceTypingSettings = () => {
               }
             >
               <RotateCcw className="size-3.5" />
-              ⌥ Space
+              {altSpaceLabel()}
             </Button>
           )}
         </div>
@@ -511,8 +528,11 @@ export const VoiceTypingSettings = () => {
           <span className="shrink-0 text-[11px] text-muted-foreground">
             {t("settings.voiceTyping.modifierSection")}
           </span>
-          <div className="grid flex-1 grid-cols-4 gap-1.5">
-            {MODIFIER_IDS.map((id) => (
+          <div
+            className="grid flex-1 gap-1.5"
+            style={{ gridTemplateColumns: `repeat(${AVAILABLE_MODIFIER_IDS.length}, minmax(0, 1fr))` }}
+          >
+            {AVAILABLE_MODIFIER_IDS.map((id) => (
               <Button
                 key={id}
                 variant={selected === id ? "secondary" : "outline"}
@@ -524,7 +544,7 @@ export const VoiceTypingSettings = () => {
                   )
                 }
               >
-                {t(MODIFIER_LABEL_KEYS[id])}
+                {t(modifierLabelKey(id))}
               </Button>
             ))}
           </div>

@@ -30,8 +30,10 @@ src-tauri/gen/schemas
 *.sln
 *.sw?
 
-# ONNX Runtime dylib (fetched at build time, not committed — see src-tauri/scripts/fetch-onnxruntime.sh)
+# ONNX Runtime shared library (fetched at build time, not committed — see
+# src-tauri/scripts/fetch-onnxruntime.sh, or fetch-onnxruntime.ps1 on Windows)
 src-tauri/onnxruntime/*.dylib
+src-tauri/onnxruntime/*.dll
 # Parley Microphone installer pkg (built by CI from virtual-mic/, or a dev placeholder from build.rs)
 src-tauri/virtualmic/
 src-tauri/tauri.dev.conf.json

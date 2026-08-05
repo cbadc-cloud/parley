@@ -1003,20 +1003,41 @@ fn num_workers(items: usize) -> usize {
 // Runtime + model acquisition
 // ---------------------------------------------------------------------------
 
-/// Locate `libonnxruntime.dylib` and point `ORT_DYLIB_PATH` at it. Checks the
+/// The platform's ONNX Runtime shared-library file name. `ort`'s `load-dynamic`
+/// feature resolves this at runtime through `ORT_DYLIB_PATH` rather than at link
+/// time, so the only per-platform difference is the file we point it at.
+#[cfg(target_os = "macos")]
+const ORT_LIB_NAME: &str = "libonnxruntime.dylib";
+#[cfg(target_os = "windows")]
+const ORT_LIB_NAME: &str = "onnxruntime.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const ORT_LIB_NAME: &str = "libonnxruntime.so";
+
+/// Locate the ONNX Runtime library and point `ORT_DYLIB_PATH` at it. Checks the
 /// bundled resource dir (release) first, then the crate-local `onnxruntime/` dir
-/// (dev, populated by `scripts/fetch-onnxruntime.sh`). The dylib is intentionally
-/// bundled rather than downloaded — it's the core runtime.
+/// (dev, populated by `scripts/fetch-onnxruntime.sh` / `.ps1`). The library is
+/// intentionally bundled rather than downloaded — it's the core runtime.
+///
+/// On Windows the DLL sits next to the executable rather than in a nested
+/// `onnxruntime/` folder: `onnxruntime.dll` has its own dependency
+/// (`onnxruntime_providers_shared.dll`) that the loader resolves from the
+/// binary's directory, so both are bundled flat.
 fn locate_and_set_dylib(app: &AppHandle) -> Result<PathBuf> {
+    let resource_dir = app.path().resource_dir().ok();
     let candidates = [
-        app.path()
-            .resource_dir()
+        resource_dir
+            .clone()
+            .map(|d| d.join("onnxruntime").join(ORT_LIB_NAME)),
+        // Flat next to the resources root (the Windows bundle layout).
+        resource_dir.map(|d| d.join(ORT_LIB_NAME)),
+        // Alongside the executable — where the NSIS/MSI installer drops it.
+        std::env::current_exe()
             .ok()
-            .map(|d| d.join("onnxruntime").join("libonnxruntime.dylib")),
+            .and_then(|p| p.parent().map(|d| d.join(ORT_LIB_NAME))),
         Some(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("onnxruntime")
-                .join("libonnxruntime.dylib"),
+                .join(ORT_LIB_NAME),
         ),
     ];
     for cand in candidates.into_iter().flatten() {
@@ -1027,8 +1048,9 @@ fn locate_and_set_dylib(app: &AppHandle) -> Result<PathBuf> {
         }
     }
     bail!(
-        "ONNX Runtime library not found. In development run \
-         `src-tauri/scripts/fetch-onnxruntime.sh`; release builds bundle it."
+        "ONNX Runtime library ({ORT_LIB_NAME}) not found. In development run \
+         `src-tauri/scripts/fetch-onnxruntime.sh` (or `fetch-onnxruntime.ps1` on \
+         Windows); release builds bundle it."
     )
 }
 
@@ -1172,7 +1194,9 @@ mod tests {
     }
 
     fn dev_dylib() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("onnxruntime/libonnxruntime.dylib")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("onnxruntime")
+            .join(super::ORT_LIB_NAME)
     }
 
     /// Locally-cached model for the test (download once to /tmp, or set

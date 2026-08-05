@@ -1,8 +1,16 @@
-//! macOS permission checks for onboarding + the Settings Permissions panel.
-//! Two permissions gate a real meeting: the microphone (your voice) and System
-//! Audio Recording (the Core Audio process tap that captures the other party —
-//! NOT Screen Recording; the tap has its own TCC service, prompted via
-//! `NSAudioCaptureUsageDescription`).
+//! Permission checks for onboarding + the Settings Permissions panel.
+//!
+//! On **macOS** two permissions gate a real meeting: the microphone (your voice)
+//! and System Audio Recording (the Core Audio process tap that captures the
+//! other party — NOT Screen Recording; the tap has its own TCC service,
+//! prompted via `NSAudioCaptureUsageDescription`).
+//!
+//! On **Windows** only the microphone is gated, by the CapabilityAccessManager
+//! consent store ("Let desktop apps access your microphone"). WASAPI loopback
+//! capture of the machine's own output carries no permission at all, so system
+//! audio reports `granted` as soon as an output endpoint exists. Windows also
+//! has no programmatic consent prompt for desktop apps — `request_microphone`
+//! therefore opens the Settings page instead of raising a dialog.
 //!
 //! Status checks here must be side-effect free: `check_permissions` is polled by
 //! onboarding, so it must never trigger an OS consent prompt. Anything that can
@@ -95,7 +103,90 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
+    };
+
+    /// Where Windows records the "Let desktop apps access your microphone"
+    /// consent. Unpackaged (Win32) apps are covered by this single global entry
+    /// rather than a per-app one, so this is the only thing we can read.
+    const MIC_CONSENT_KEY: windows::core::PCWSTR = w!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone"
+    );
+
+    /// Read the consent store and map it onto the same vocabulary the macOS
+    /// path reports, so the frontend needs no per-platform branching.
+    ///
+    /// A missing key means the consent store has never been written on this
+    /// machine, which Windows treats as allowed — report `authorized` rather
+    /// than inventing a denial the user has no way to clear.
+    pub fn microphone_status() -> &'static str {
+        match read_consent_value() {
+            Some(v) if v.eq_ignore_ascii_case("Allow") => "authorized",
+            Some(v) if v.eq_ignore_ascii_case("Deny") => "denied",
+            Some(_) => "unknown",
+            None => "authorized",
+        }
+    }
+
+    fn read_consent_value() -> Option<String> {
+        // Ask for the size first, then the data — the value is a REG_SZ whose
+        // length we don't know up front.
+        let mut size: u32 = 0;
+        unsafe {
+            let rc = RegGetValueW(
+                HKEY_CURRENT_USER,
+                MIC_CONSENT_KEY,
+                w!("Value"),
+                RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+                None,
+                None,
+                Some(&mut size),
+            );
+            if rc.is_err() || size == 0 {
+                return None;
+            }
+            // `size` is in bytes; the buffer holds UTF-16 code units.
+            let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+            let rc = RegGetValueW(
+                HKEY_CURRENT_USER,
+                MIC_CONSENT_KEY,
+                w!("Value"),
+                RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+                None,
+                Some(buf.as_mut_ptr() as *mut _),
+                Some(&mut size),
+            );
+            if rc.is_err() {
+                return None;
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Some(String::from_utf16_lossy(&buf[..len]))
+        }
+    }
+
+    /// Windows has no API for a desktop app to raise the microphone consent
+    /// prompt — the user toggles it in Settings. Take them straight there.
+    pub fn request_microphone() {
+        super::open_privacy_settings("microphone".to_string());
+    }
+
+    /// Loopback capture needs no grant; the only failure mode is having no
+    /// output endpoint at all.
+    pub fn probe_system_audio() -> u8 {
+        use crate::audio::system_windows::TapAccess;
+        match crate::audio::system_windows::probe_access() {
+            TapAccess::Granted => super::SA_GRANTED,
+            TapAccess::Denied => super::SA_DENIED,
+            TapAccess::Unsupported => super::SA_UNSUPPORTED,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
     pub fn microphone_status() -> &'static str {
         "unknown"
@@ -140,11 +231,22 @@ pub fn app_identity(app: AppHandle) -> AppIdentity {
         .ok()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "unknown".to_string());
+    // "Installed properly" means inside an .app bundle on macOS and under a
+    // Program Files / user install root on Windows — the distinction the
+    // Diagnostics panel draws between a shipped app and a `tauri dev` binary.
+    #[cfg(not(target_os = "windows"))]
     let running_from_app_bundle = executable_path.contains(".app/Contents/MacOS/");
+    #[cfg(target_os = "windows")]
+    let running_from_app_bundle = {
+        let lower = executable_path.to_lowercase();
+        lower.contains("\\program files") || lower.contains("\\appdata\\local\\programs")
+    };
+
+    let normalized = executable_path.replace('\\', "/");
     let likely_dev_binary = !running_from_app_bundle
-        && (executable_path.contains("/target/debug/")
-            || executable_path.contains("/cargo-target/debug/")
-            || executable_path.contains("/cursor-sandbox-cache/"));
+        && (normalized.contains("/target/debug/")
+            || normalized.contains("/cargo-target/debug/")
+            || normalized.contains("/cursor-sandbox-cache/"));
 
     AppIdentity {
         bundle_identifier: app.config().identifier.clone(),
@@ -201,6 +303,51 @@ pub fn open_privacy_settings(pane: String) {
         };
         let _ = std::process::Command::new("open").arg(url).spawn();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // Windows has no Accessibility / Input Monitoring equivalents — the
+        // low-level keyboard hook and SendInput both work unprivileged — so
+        // those panes have nothing to open and are deliberately no-ops.
+        let url = match pane.as_str() {
+            "microphone" => Some("ms-settings:privacy-microphone"),
+            // Loopback needs no permission; the useful destination is the sound
+            // page, where the user can confirm which output Parley will capture.
+            "screen" | "system-audio" => Some("ms-settings:sound"),
+            "keyboard" => Some("ms-settings:easeofaccess-keyboard"),
+            "accessibility" | "input-monitoring" => None,
+            _ => Some("ms-settings:privacy"),
+        };
+        if let Some(url) = url {
+            open_external_url(url);
+        } else {
+            log::info!("permissions: pane {pane:?} has no Windows equivalent; ignoring");
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = pane;
+}
+
+/// Hand a `ms-settings:` / `https:` URL to the shell.
+///
+/// `ShellExecuteW` rather than `Command::new("cmd")` so no console window
+/// flashes on screen when the user clicks a Settings or download link. Shared
+/// with `virtual_mic.rs`, which sends the user to the VB-CABLE download page.
+#[cfg(target_os = "windows")]
+pub(crate) fn open_external_url(url: &str) {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb = HSTRING::from("open");
+    let target = HSTRING::from(url);
+    unsafe {
+        ShellExecuteW(
+            None,
+            &verb,
+            &target,
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
 }

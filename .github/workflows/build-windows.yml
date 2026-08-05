@@ -1,0 +1,85 @@
+name: Build Windows
+
+# Builds the Windows edition and attaches the NSIS installer as a workflow
+# artifact. Deliberately separate from release.yml: that workflow signs and
+# notarizes on macOS hardware and publishes a GitHub release, none of which
+# applies here. This one just produces a downloadable .exe.
+#
+# The build is unsigned — Windows SmartScreen will warn on first run until the
+# installer is signed with an EV/OV code-signing certificate.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "windows-port"
+      - "windows-port/**"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        # --ignore-scripts blocks supply-chain attacks via package lifecycle
+        # scripts (postinstall), matching release.yml.
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Typecheck and test
+        # The repo's pre-PR gate (see CLAUDE.md). Cheap here, and it fails in
+        # seconds rather than after a 20-minute Rust build.
+        run: |
+          bunx tsc --noEmit
+          bunx vitest run
+
+      - name: Fetch ONNX Runtime for speaker diarization
+        # Drops onnxruntime.dll into src-tauri/onnxruntime/ so tauri.windows.conf
+        # bundles it. Loaded at runtime via ORT_DYLIB_PATH (not linked).
+        shell: pwsh
+        run: pwsh -File src-tauri/scripts/fetch-onnxruntime.ps1
+
+      - name: Build Parley
+        env:
+          # The GitHub build is the LOCAL-ONLY OSS edition — no account/sync code.
+          VITE_PARLEY_CLOUD: "false"
+        run: bun run tauri build --target x86_64-pc-windows-msvc
+
+      - name: Collect installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          # NSIS is the configured target (tauri.windows.conf.json); copy any
+          # MSI too if the config ever grows one.
+          Get-ChildItem -Path $bundle -Recurse -Include *.exe, *.msi |
+            ForEach-Object { Copy-Item $_.FullName artifacts/ }
+          Get-ChildItem artifacts | Format-Table Name, Length
+
+      - name: Upload installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: parley-windows-installer
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30

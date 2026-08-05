@@ -26,8 +26,13 @@ const DEFAULT_DEVICE = "__default__";
 interface VirtualMicStatus {
   deviceVisible: boolean;
   driverInstalled: boolean;
+  /** Parley can install the device itself (macOS). False on Windows, where a
+   *  virtual audio device needs a separately-installed driver — `downloadUrl`
+   *  carries the vendor page instead. */
   pkgAvailable: boolean;
   deviceName: string;
+  /** Vendor download page when Parley can't install the device itself. */
+  downloadUrl: string | null;
 }
 
 /**
@@ -80,8 +85,13 @@ export function TranslateSettings() {
       }
       refresh();
     } catch (e) {
-      if (!String(e).includes("cancelled")) {
-        log.error("virtual-mic: install failed", { error: String(e) });
+      const msg = String(e);
+      // "cancelled" = the user dismissed the macOS admin prompt.
+      // "manual-install" = Windows, where we handed off to the VB-CABLE
+      // download page; the device appears after the vendor installer runs, so
+      // this is an expected outcome, not a failure.
+      if (!msg.includes("cancelled") && !msg.includes("manual-install")) {
+        log.error("virtual-mic: install failed", { error: msg });
       }
     } finally {
       setInstalling(false);
@@ -168,14 +178,23 @@ export function TranslateSettings() {
           )
         ) : (
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">{t("meeting.translate.noVirtualMic")}</span>
-            {mic?.pkgAvailable && (
+            <span className="text-xs text-muted-foreground">
+              {/* Windows can't ship the device, so the copy names VB-CABLE and
+                  the button links out instead of installing. */}
+              {t(mic?.downloadUrl ? "meeting.translate.noVirtualMic.cable" : "meeting.translate.noVirtualMic")}
+            </span>
+            {(mic?.pkgAvailable || mic?.downloadUrl) && (
               <Button size="sm" variant="outline" className="h-7 shrink-0" onClick={install} disabled={installing}>
                 {installing ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
-                {t("settings.translate.install")}
+                {t(mic?.pkgAvailable ? "settings.translate.install" : "settings.translate.getCable")}
               </Button>
             )}
           </div>
+        )}
+        {/* Once the cable exists, Windows users still have to point their
+            meeting app at the other end of it — spell that out. */}
+        {mic?.downloadUrl && mic.deviceVisible && (
+          <p className="text-[11px] text-muted-foreground">{t("settings.translate.cableRouting")}</p>
         )}
       </div>
 

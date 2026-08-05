@@ -13,7 +13,7 @@
   <a href="https://github.com/pathorsAI/parley/actions/workflows/release.yml"><img src="https://github.com/pathorsAI/parley/actions/workflows/release.yml/badge.svg" alt="Release Status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <a href="https://tauri.app/"><img src="https://img.shields.io/badge/built%20with-Tauri-blue.svg?style=flat&logo=tauri" alt="Tauri"></a>
-  <img src="https://img.shields.io/badge/platform-macOS-lightgrey.svg" alt="Platform: macOS">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg" alt="Platform: macOS | Windows">
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@ Note-takers tell you what happened in a call after it's over — when it's too l
 **Local-first, bring your own keys.** Audio and transcripts go directly to the STT and LLM providers *you* configure (Claude, OpenAI, Gemini, Soniox, Deepgram, …). No Pathors proxy, no telemetry, everything stored on your machine.
 
 > [!NOTE]
-> **macOS only (for now).** Parley uses a Core Audio process tap for system-audio capture and ships a CoreAudio virtual-microphone driver.
+> **macOS and Windows.** System audio is captured with a Core Audio process tap on macOS and a WASAPI loopback client on Windows. The one feature that differs is live voice translation *into* a meeting: macOS ships its own CoreAudio virtual-microphone driver, while Windows needs the free [VB-CABLE](https://vb-audio.com/Cable/) installed once (Parley detects it and links you there). See [Windows notes](#-windows-notes).
 
 ---
 
@@ -126,9 +126,27 @@ Conversation content is sensitive, so Parley runs straight from your machine:
 
 ---
 
+## 🪟 Windows notes
+
+Everything works the same as macOS except where the platforms genuinely differ:
+
+| | macOS | Windows |
+|---|---|---|
+| **System audio ("them")** | Core Audio process tap | WASAPI loopback on the default output device |
+| **Permission to capture it** | "System Audio Recording" TCC grant | none needed |
+| **Microphone permission** | TCC prompt | Settings → Privacy → Microphone (Parley links you there) |
+| **Translation into a meeting** | bundled Parley Microphone driver | install [VB-CABLE](https://vb-audio.com/Cable/) once, then pick `CABLE Output` as your mic in Meet/Zoom |
+| **Push-to-talk hold key** | fn / right ⌥⌘⌃ via event tap | right Alt / Win / Ctrl via a low-level keyboard hook (`fn` isn't visible to Windows) |
+| **Voice-typing auto-paste** | ⌘V via Accessibility | Ctrl+V via `SendInput`, no permission needed |
+
+Two things to know:
+
+- **The installer is unsigned.** SmartScreen shows "Windows protected your PC" on first run — *More info → Run anyway*. Signing needs an OV/EV certificate.
+- **Whatever you hear, Parley hears.** Loopback captures the default output device, so if you switch outputs mid-meeting, restart the meeting to follow it.
+
 ## 🛠️ Build from source
 
-Requires **Rust** (stable) and **Bun** (or Node.js):
+Requires **Rust** (stable) and **Bun** (or Node.js). On Windows you also need the **Visual Studio Build Tools** (C++ workload) and **WebView2** (preinstalled on Windows 11 and current Windows 10):
 
 ```bash
 git clone https://github.com/pathorsAI/parley.git
@@ -137,7 +155,17 @@ bun install
 bun run tauri dev
 ```
 
-*(optional)* Build and install the virtual-microphone driver for translation into meetings:
+Fetch the ONNX Runtime used by speaker diarization (once, before the first build):
+
+```bash
+bash src-tauri/scripts/fetch-onnxruntime.sh
+```
+
+```powershell
+pwsh -File src-tauri/scripts/fetch-onnxruntime.ps1
+```
+
+*(macOS, optional)* Build and install the virtual-microphone driver for translation into meetings:
 
 ```bash
 cd virtual-mic && ./build.sh && ./install-dev.sh

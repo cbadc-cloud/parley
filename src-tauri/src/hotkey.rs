@@ -571,7 +571,204 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows counterpart of the macOS CGEventTap: a `WH_KEYBOARD_LL` hook.
+///
+/// Differences from macOS worth knowing:
+///
+/// * **No permission.** A low-level keyboard hook needs no grant, so
+///   `listen_event_authorized` is unconditionally true and the frontend's
+///   permission row for push-to-talk resolves without ever prompting.
+/// * **Listen-only, always.** The hook could swallow the key by returning 1,
+///   but the selectable modifiers are Right Alt / Right Ctrl / Right Win —
+///   Right Alt is AltGr on most non-US layouts, and eating it would break
+///   typing `@`, `\`, and friends system-wide. So the key keeps its normal
+///   behaviour and `tap_mode` reports `listen`.
+/// * **No `fn` key.** Laptop `fn` is handled in keyboard firmware and never
+///   reaches Windows, so that selection can't be honoured; it parks the hook.
+///
+/// The hook proc must return fast — Windows silently unhooks a proc that
+/// exceeds `LowLevelHooksTimeout` — so it does nothing but compare a key code
+/// and push a bool down a channel. A worker thread does the actual Tauri emit.
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+    use std::sync::mpsc::{self, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    use tauri::{AppHandle, Emitter};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RCONTROL, VK_RMENU, VK_RWIN};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, MSG,
+        WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    const TAP_MODE_NONE: u8 = 0;
+    const TAP_MODE_LISTEN: u8 = 2;
+
+    /// The virtual-key code the hook currently watches; 0 means "match
+    /// nothing" (combo mode, or an unmappable selection like `fn`).
+    static SELECTED_VK: AtomicU32 = AtomicU32::new(0);
+    /// Whether the hook thread is alive.
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static TAP_MODE: AtomicU8 = AtomicU8::new(TAP_MODE_NONE);
+    /// Debounces key auto-repeat: WM_KEYDOWN repeats while a key is held, but
+    /// push-to-talk wants one edge per physical press.
+    static IS_DOWN: AtomicBool = AtomicBool::new(false);
+    /// The picker id, kept verbatim so `shortcut_id` round-trips the selection
+    /// even when it maps to no Windows key.
+    static CURRENT_ID: Mutex<Option<String>> = Mutex::new(None);
+    /// Hook proc → worker thread. Keeps the proc free of any Tauri work.
+    static EVENTS: OnceLock<Sender<bool>> = OnceLock::new();
+
+    /// Map a picker id onto a Windows virtual-key code.
+    ///
+    /// The ids are macOS-flavoured because that is what the setting stores; the
+    /// natural Windows equivalents are Right Alt for Right Option and the
+    /// Windows key for Command. `fn` has no mapping.
+    fn vk_for(id: &str) -> Option<u32> {
+        match id {
+            "right-option" => Some(VK_RMENU.0 as u32),
+            "right-control" => Some(VK_RCONTROL.0 as u32),
+            "right-command" => Some(VK_RWIN.0 as u32),
+            _ => None,
+        }
+    }
+
+    pub fn listen_event_authorized() -> bool {
+        true
+    }
+
+    pub fn request_listen_event() -> bool {
+        true
+    }
+
+    pub fn is_started() -> bool {
+        STARTED.load(Ordering::SeqCst)
+    }
+
+    pub fn tap_mode() -> &'static str {
+        match TAP_MODE.load(Ordering::SeqCst) {
+            TAP_MODE_LISTEN => "listen",
+            _ => "none",
+        }
+    }
+
+    pub fn shortcut_id() -> &'static str {
+        // The trait returns &'static str, and the caller only distinguishes
+        // modifier ids from combos, so report the selection's shape.
+        match CURRENT_ID.lock().unwrap().as_deref() {
+            Some("right-option") => "right-option",
+            Some("right-control") => "right-control",
+            Some("right-command") => "right-command",
+            Some("fn") => "fn",
+            _ => "alt-space",
+        }
+    }
+
+    pub fn set_shortcut(id: &str) {
+        *CURRENT_ID.lock().unwrap() = Some(id.to_string());
+        let vk = vk_for(id).unwrap_or(0);
+        SELECTED_VK.store(vk, Ordering::SeqCst);
+        // Clear any half-finished press so switching keys mid-hold can't leave
+        // the session stuck "down".
+        if IS_DOWN.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = EVENTS.get() {
+                let _ = tx.send(false);
+            }
+        }
+        if id == "fn" {
+            log::warn!(
+                "voice-typing: the fn key is handled in keyboard firmware and never reaches \
+                 Windows — pick Right Alt / Right Ctrl / Right Win, or a key combo"
+            );
+        }
+        log::info!("voice-typing: hook watching {id:?} (vk={vk:#04x})");
+    }
+
+    unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // code < 0 means "pass through without inspecting" per the hook contract.
+        if code >= 0 {
+            let want = SELECTED_VK.load(Ordering::Relaxed);
+            if want != 0 {
+                let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+                if info.vkCode == want {
+                    let msg = wparam.0 as u32;
+                    let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                    let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+                    if down || up {
+                        // Only forward real transitions — auto-repeat resends
+                        // WM_KEYDOWN many times per second while held.
+                        if IS_DOWN.swap(down, Ordering::Relaxed) != down {
+                            if let Some(tx) = EVENTS.get() {
+                                let _ = tx.send(down);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Always chain: this is a listen-only hook (see the module docs).
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    pub fn ensure_started(app: AppHandle, _force: bool) -> bool {
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+
+        // Worker: turns hook events into Tauri emits, off the hook proc's
+        // latency budget.
+        let (tx, rx) = mpsc::channel::<bool>();
+        if EVENTS.set(tx).is_err() {
+            log::warn!("voice-typing: hook event channel already initialised");
+        }
+        let emit_app = app.clone();
+        std::thread::spawn(move || {
+            while let Ok(down) = rx.recv() {
+                let _ = emit_app.emit("voicetyping://ptt", serde_json::json!({ "down": down }));
+            }
+        });
+
+        // The hook must be installed from a thread that pumps messages, and it
+        // is delivered on that same thread.
+        std::thread::spawn(move || unsafe {
+            let hook: HHOOK = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::error!("voice-typing: SetWindowsHookEx failed: {e}");
+                    TAP_MODE.store(TAP_MODE_NONE, Ordering::SeqCst);
+                    STARTED.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
+            TAP_MODE.store(TAP_MODE_LISTEN, Ordering::SeqCst);
+            log::info!("voice-typing: low-level keyboard hook installed (listen mode)");
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                // No dispatch needed — the hook is called by the system as it
+                // pumps; this loop exists purely to keep the thread pumping.
+            }
+
+            let _ = windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(hook);
+            TAP_MODE.store(TAP_MODE_NONE, Ordering::SeqCst);
+            STARTED.store(false, Ordering::SeqCst);
+        });
+        true
+    }
+
+    /// Nothing to revive: a low-level hook survives sleep/wake, and Windows
+    /// only drops one if its proc times out (ours cannot — it does no work).
+    pub fn reenable_tap() {}
+
+    /// macOS needs a wake observer because Carbon registrations and event taps
+    /// can come back dead. Windows has no equivalent failure, and the
+    /// global-shortcut plugin re-asserts combos itself.
+    pub fn install_wake_observer(_app: AppHandle) {}
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
     use tauri::AppHandle;
     pub fn listen_event_authorized() -> bool {

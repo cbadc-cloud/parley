@@ -69,3 +69,26 @@ coreaudio-sys = "0.2"
 core-foundation = "0.10"
 objc = "0.2"
 block2 = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Win32 bindings for the pieces with no portable equivalent: WASAPI loopback
+# (system_windows.rs), the low-level keyboard hook driving push-to-talk
+# (hotkey.rs), and SendInput/clipboard for voice-typing auto-paste
+# (voice_typing.rs). Pinned to the 0.61 line Tauri already resolves so the
+# dependency graph carries one copy of the bindings, not two.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

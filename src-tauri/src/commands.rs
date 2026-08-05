@@ -315,12 +315,17 @@ pub fn start_meeting(
     // Diarizing providers separate speakers themselves, so mix mic + system
     // into ONE session (1x cost) and let diarization label speakers. Providers
     // without diarization keep two sessions so "me"/"them" stays deterministic.
-    #[cfg(target_os = "macos")]
+    //
+    // This is the full path, taken on every platform that can capture system
+    // audio: macOS through the Core Audio process tap, Windows through WASAPI
+    // loopback. `crate::audio::system` resolves to whichever one is compiled in
+    // (see audio/mod.rs), so the pipeline below is identical on both.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let mic = Microphone {
             device_name: input_device,
         };
-        let sys = crate::audio::system_macos::SystemAudio { app: app.clone() };
+        let sys = crate::audio::system::SystemAudio { app: app.clone() };
         // Shared far-end state: the system-audio tap feeds it, the mic prosody
         // tap reads it to reject the counterpart's voice bleeding through the
         // speakers into the mic (pace/intonation must score "me" only).
@@ -505,11 +510,11 @@ pub fn start_meeting(
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        // Meeting translation is wired in the macOS path only for now (the
-        // product ships macOS-first); reference the params so non-mac dev
-        // builds stay warning-free.
+        // Platforms with no system-audio backend (Linux today) capture the mic
+        // only, and translation has nowhere to play out — reference the params
+        // so those dev builds stay warning-free.
         let _ = (&translate_language, &translate_output_device, &translate_api_key);
         let mic = Microphone {
             device_name: input_device,
@@ -857,7 +862,7 @@ fn spawn_mic_prosody_tap(
 /// recorder tee for STT sessions). While `paused` is set nothing is recorded,
 /// but chunks still flow downstream so the translate session keeps metering
 /// the mic (its own pause checks drop the upload) — mirroring the strip's ⏸.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn spawn_recorder_tee(
     mut rx: UnboundedReceiver<Vec<i16>>,
     recorder: RecorderBuf,
@@ -883,7 +888,7 @@ fn spawn_recorder_tee(
 /// [`FarEndAnalyzer`](crate::audio::prosody::FarEndAnalyzer) that feeds the
 /// shared far-end state for speaker-bleed rejection, forwarding every chunk
 /// untouched downstream. Counterpart of [`spawn_mic_prosody_tap`].
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn spawn_farend_tap(
     mut rx: UnboundedReceiver<Vec<i16>>,
     far: std::sync::Arc<crate::audio::prosody::FarEndState>,

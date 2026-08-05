@@ -33,8 +33,13 @@ interface ErrorPayload {
 interface VirtualMicStatus {
   deviceVisible: boolean;
   driverInstalled: boolean;
+  /** Parley can install the device itself (macOS). False on Windows, where a
+   *  virtual audio device needs a separately-installed driver — `downloadUrl`
+   *  carries the vendor page instead. */
   pkgAvailable: boolean;
   deviceName: string;
+  /** Vendor download page when Parley can't install the device itself. */
+  downloadUrl: string | null;
 }
 
 /** Known backend error codes → i18n; anything else reads as a connect failure. */
@@ -105,7 +110,10 @@ export function LiveTranslateApp() {
       refreshDevices();
     } catch (e) {
       const msg = String(e);
-      if (!msg.includes("cancelled")) {
+      // "cancelled" = the macOS admin prompt was dismissed. "manual-install" =
+      // Windows, where we opened the VB-CABLE download page; the device shows
+      // up once the vendor installer has run, so neither is an error to report.
+      if (!msg.includes("cancelled") && !msg.includes("manual-install")) {
         setInstallError(msg);
         log.error("virtual-mic: install failed", { error: msg });
       }
@@ -323,9 +331,13 @@ export function LiveTranslateApp() {
           <div className="flex flex-col gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
             <span className="text-sm font-medium">{t("liveTranslate.vmicTitle")}</span>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {t("liveTranslate.vmicNotInstalled")}
+              {t(
+                micStatus.downloadUrl
+                  ? "liveTranslate.vmicNotInstalled.cable"
+                  : "liveTranslate.vmicNotInstalled",
+              )}
             </p>
-            {micStatus.pkgAvailable ? (
+            {micStatus.pkgAvailable || micStatus.downloadUrl ? (
               <Button size="sm" onClick={installVirtualMic} disabled={installing}>
                 {installing ? (
                   <>
@@ -333,7 +345,12 @@ export function LiveTranslateApp() {
                   </>
                 ) : (
                   <>
-                    <Download className="size-3.5" /> {t("liveTranslate.vmicInstall")}
+                    <Download className="size-3.5" />
+                    {t(
+                      micStatus.pkgAvailable
+                        ? "liveTranslate.vmicInstall"
+                        : "settings.translate.getCable",
+                    )}
                   </>
                 )}
               </Button>

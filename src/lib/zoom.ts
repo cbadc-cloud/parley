@@ -1,9 +1,11 @@
 import { isTauri } from "./tauriEvents";
 import { log } from "./log";
+import { hasPrimaryModifier, isMacOS } from "./platform";
 
 /**
- * Webview zoom on ⌘+/⌘−/⌘0 (every Parley window, persisted). WKWebView has no
- * built-in page-zoom shortcut, so we drive Tauri's setZoom ourselves.
+ * Webview zoom on ⌘+/⌘−/⌘0 (Ctrl on Windows) for every Parley window,
+ * persisted. Neither WKWebView nor WebView2 gives us a built-in page-zoom
+ * shortcut, so we drive Tauri's setZoom ourselves.
  */
 
 const KEY = "parley:zoom";
@@ -31,7 +33,10 @@ export function initZoomShortcuts(): void {
   }
 
   window.addEventListener("keydown", (e) => {
-    if (!e.metaKey || e.ctrlKey || e.altKey) return;
+    // Require the platform's primary modifier and reject the other one, so
+    // ⌘/Ctrl+Alt+= and friends stay available to the app underneath.
+    if (!hasPrimaryModifier(e) || e.altKey) return;
+    if (isMacOS() ? e.ctrlKey : e.metaKey) return;
     if (e.key === "=" || e.key === "+") zoom = clamp(zoom + STEP);
     else if (e.key === "-") zoom = clamp(zoom - STEP);
     else if (e.key === "0") zoom = 1;

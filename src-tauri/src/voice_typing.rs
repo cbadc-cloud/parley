@@ -328,7 +328,19 @@ pub fn present_voice_overlay(app: AppHandle) {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        if let Some(win) = app.get_webview_window("voice-typing") {
+            // Pass the handle as a plain integer: Tauri and this crate may
+            // resolve different `windows` crate versions, so their `HWND` types
+            // are not interchangeable even though the value is.
+            if let Ok(hwnd) = win.hwnd() {
+                imp::present_overlay(hwnd.0 as isize);
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = app;
 }
 
@@ -344,7 +356,16 @@ pub fn dismiss_voice_overlay(app: AppHandle) {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        if let Some(win) = app.get_webview_window("voice-typing") {
+            if let Ok(hwnd) = win.hwnd() {
+                imp::dismiss_overlay(hwnd.0 as isize);
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = app;
 }
 
@@ -497,10 +518,178 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+        VK_SHIFT, VK_V,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOMOVE,
+        SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    };
+
+    /// `CF_UNICODETEXT`. Spelled out because which module re-exports the
+    /// clipboard-format constants has moved between `windows` releases; the
+    /// value is frozen in the Windows SDK.
+    const CF_UNICODETEXT: u32 = 13;
+
+    /// Modifiers that would corrupt a synthetic Ctrl+V if the user is still
+    /// physically holding them — most realistically Alt, since the default
+    /// push-to-talk trigger is Alt+Space.
+    const CONFLICTING_MODIFIERS: [VIRTUAL_KEY; 4] = [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN];
+
+    /// Put text on the clipboard as UTF-16.
+    ///
+    /// Ownership subtlety: on success the system takes the `HGLOBAL`, so it must
+    /// NOT be freed here. It is only released on the failure paths, before
+    /// `SetClipboardData` has accepted it.
+    pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+        let mut utf16: Vec<u16> = text.encode_utf16().collect();
+        utf16.push(0); // clipboard text is NUL-terminated
+        let bytes = utf16.len() * std::mem::size_of::<u16>();
+
+        unsafe {
+            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+
+            // Everything from here to CloseClipboard must not early-return
+            // without closing, or the clipboard stays locked process-wide.
+            let result = (|| -> Result<(), String> {
+                EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+
+                let hmem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes)
+                    .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+                let dst = GlobalLock(hmem);
+                if dst.is_null() {
+                    let _ = windows::Win32::System::Memory::GlobalFree(Some(hmem));
+                    return Err("GlobalLock failed".into());
+                }
+                std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst as *mut u16, utf16.len());
+                let _ = GlobalUnlock(hmem);
+
+                match SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))) {
+                    // The clipboard now owns hmem — do not free it.
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        let _ = windows::Win32::System::Memory::GlobalFree(Some(hmem));
+                        Err(format!("SetClipboardData failed: {e}"))
+                    }
+                }
+            })();
+
+            let _ = CloseClipboard();
+            result
+        }
+    }
+
+    /// Paste into the foreground window by synthesising Ctrl+V.
+    ///
+    /// Windows needs no permission for this, but it does enforce UIPI: a
+    /// non-elevated process cannot post input to an elevated window. That case
+    /// fails silently at the OS level — `SendInput` still reports the events as
+    /// sent — so it is logged rather than detected.
+    pub fn paste_to_frontmost() -> bool {
+        unsafe {
+            // Drop any physically-held modifier that would turn Ctrl+V into
+            // Ctrl+Alt+V (&c.) in the receiving app, then restore it after.
+            let held: Vec<VIRTUAL_KEY> = CONFLICTING_MODIFIERS
+                .iter()
+                .copied()
+                .filter(|vk| GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0)
+                .collect();
+
+            let mut events: Vec<INPUT> = Vec::with_capacity(held.len() * 2 + 4);
+            for vk in &held {
+                events.push(key_event(*vk, KEYEVENTF_KEYUP));
+            }
+            events.push(key_event(VK_CONTROL, KEYBD_EVENT_FLAGS(0)));
+            events.push(key_event(VK_V, KEYBD_EVENT_FLAGS(0)));
+            events.push(key_event(VK_V, KEYEVENTF_KEYUP));
+            events.push(key_event(VK_CONTROL, KEYEVENTF_KEYUP));
+            for vk in &held {
+                events.push(key_event(*vk, KEYBD_EVENT_FLAGS(0)));
+            }
+
+            let sent = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
+            if sent as usize != events.len() {
+                log::warn!(
+                    "voice-typing: SendInput delivered {sent}/{} events (blocked by UIPI? \
+                     the focused window may be elevated)",
+                    events.len()
+                );
+                return false;
+            }
+            true
+        }
+    }
+
+    fn key_event(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    /// Windows has no Accessibility-style grant for synthetic input — SendInput
+    /// works unprivileged — so auto-paste is always available and the frontend's
+    /// permission row resolves to "granted" without ever prompting.
+    pub fn accessibility_trusted(_prompt: bool) -> bool {
+        true
+    }
+
+    /// Show the overlay above everything without taking focus.
+    ///
+    /// `WS_EX_NOACTIVATE` keeps clicks from activating Parley,
+    /// `SW_SHOWNOACTIVATE` shows without stealing focus from the app the user is
+    /// dictating into, and `HWND_TOPMOST` floats it over full-screen windows —
+    /// the Win32 counterpart of the macOS non-activating NSPanel.
+    pub fn present_overlay(hwnd: isize) {
+        let hwnd = HWND(hwnd as *mut c_void);
+        unsafe {
+            let ex = (WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0) as isize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            );
+        }
+        log::info!("voice-typing: overlay presented (no-activate topmost)");
+    }
+
+    pub fn dismiss_overlay(hwnd: isize) {
+        let hwnd = HWND(hwnd as *mut c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
     pub fn copy_to_clipboard(_text: &str) -> Result<(), String> {
-        Err("clipboard only implemented on macOS".into())
+        Err("clipboard not implemented on this platform".into())
     }
     pub fn paste_to_frontmost() -> bool {
         false

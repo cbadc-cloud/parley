@@ -4,6 +4,7 @@ import { RefreshCw } from "lucide-react";
 import { useI18n } from "../i18n";
 import { isTauri } from "../lib/tauriEvents";
 import { log } from "../lib/log";
+import { isWindows } from "../lib/platform";
 import { Button } from "@/components/ui/button";
 
 interface Perms {
@@ -92,7 +93,9 @@ export function PermissionsPanel() {
   return (
     <div className="flex max-w-xl flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] text-muted-foreground">{t("settings.permissions.subtitle")}</p>
+        <p className="text-[11px] text-muted-foreground">
+          {t(isWindows() ? "settings.permissions.subtitle.win" : "settings.permissions.subtitle")}
+        </p>
         <Button
           variant="ghost"
           size="sm"
@@ -117,7 +120,11 @@ export function PermissionsPanel() {
       {systemAudioSupported && (
         <Row
           label={t("settings.permissions.systemAudio")}
-          desc={t("settings.permissions.systemAudioDesc")}
+          desc={t(
+            isWindows()
+              ? "settings.permissions.systemAudioDesc.win"
+              : "settings.permissions.systemAudioDesc",
+          )}
           status={systemAudio}
           onGrant={() =>
             grant("system-audio", "system-audio", async () => {
@@ -126,7 +133,15 @@ export function PermissionsPanel() {
               applySystemAudio(await invoke<string>("probe_system_audio"));
             })
           }
-          help={systemAudio === "pending" ? t("settings.permissions.systemAudioHelp") : undefined}
+          help={
+            systemAudio === "pending"
+              ? t(
+                  isWindows()
+                    ? "settings.permissions.systemAudioHelp.win"
+                    : "settings.permissions.systemAudioHelp",
+                )
+              : undefined
+          }
         />
       )}
     </div>
