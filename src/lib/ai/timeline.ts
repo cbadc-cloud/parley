@@ -5,6 +5,7 @@ import { transcriptWithTimestamps } from "../store";
 import { recordLlmUsage } from "../usage/log";
 import { profileContext, outputLanguageInstruction } from "./profile";
 import { log } from "../log";
+import { describeAiError } from "./errors";
 import type { EvalDef, Settings, TimelineEvent, TranscriptSegment } from "../types";
 
 // One notable moment the model surfaced. `time` is the [m:ss]/m:ss it cites; we
@@ -279,7 +280,7 @@ export async function analyzeTimeline(opts: {
       onPartial(placed);
     },
   }).catch((e) => {
-    log.error("ai.timeline: failed", { provider, model, error: String(e) });
+    log.error("ai.timeline: failed", { provider, model, error: describeAiError(e) });
     throw e;
   });
   void recordLlmUsage(settings, workload, "eval", usage);

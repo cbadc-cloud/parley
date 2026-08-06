@@ -4,6 +4,7 @@ import { transcriptWithTimestamps } from "../store";
 import { recordLlmUsage } from "../usage/log";
 import { profileContext, outputLanguageInstruction } from "./profile";
 import { log } from "../log";
+import { describeAiError } from "./errors";
 import type { Evaluation, Settings, TodoItem, TranscriptSegment } from "../types";
 
 const SYSTEM = `You are writing a POST-MEETING debrief for ME after a live interview, negotiation, sales, or diligence call. The meeting is OVER and you can see the full transcript, so judge the whole conversation, not the moment.
@@ -74,7 +75,7 @@ export async function generatePostMeetingReport(opts: {
       }
     })();
   } catch (e) {
-    log.error("ai.report: failed", { provider, model, error: String(e) });
+    log.error("ai.report: failed", { provider, model, error: describeAiError(e) });
     throw e;
   }
   log.info("ai.report: ok", { chars: full.length });

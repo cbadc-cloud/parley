@@ -6,6 +6,7 @@ import { profileFacts, outputLanguageInstruction } from "./profile";
 import { recordLlmUsage } from "../usage/log";
 import { factsDigest, type PrepFacts } from "../preflight/facts";
 import { log } from "../log";
+import { describeAiError } from "./errors";
 import type { Settings } from "../types";
 
 /**
@@ -94,7 +95,7 @@ export async function streamPrepChat(opts: {
       }
     })();
   } catch (e) {
-    log.error("ai.prep: chat failed", { error: String(e) });
+    log.error("ai.prep: chat failed", { error: describeAiError(e) });
     throw e;
   }
   log.info("ai.prep: chat ok", { chars: full.length });

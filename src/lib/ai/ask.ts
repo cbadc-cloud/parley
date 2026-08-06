@@ -4,6 +4,7 @@ import { transcriptAsText } from "../store";
 import { recordLlmUsage } from "../usage/log";
 import { profileContext } from "./profile";
 import { log } from "../log";
+import { describeAiError } from "./errors";
 import type { Settings, TranscriptSegment } from "../types";
 
 const SYSTEM = `You are Parley, a realtime meeting copilot assisting the user ("ME") during a live interview or negotiation against the other party ("THEM").
@@ -73,7 +74,7 @@ export async function askAboutMeeting(opts: {
       }
     })();
   } catch (e) {
-    log.error("ai.ask: failed", { provider, model, error: String(e) });
+    log.error("ai.ask: failed", { provider, model, error: describeAiError(e) });
     throw e;
   }
   log.info("ai.ask: ok", { chars: full.length });
