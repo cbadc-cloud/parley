@@ -1,5 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "plugins": {
+    "updater": {
+      "// note": "Points at the fork that actually builds Windows, not upstream — upstream's latest.json only ever carries darwin-aarch64, so every launch logged a 'platform not found' warning. Until a Windows release is published here the check 404s silently (it runs with silent: true), and it starts working the day one is.",
+      "endpoints": [
+        "https://github.com/cbadc-cloud/parley/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": {
     "targets": ["nsis"],
     "createUpdaterArtifacts": false,

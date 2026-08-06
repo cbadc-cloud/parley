@@ -81,6 +81,13 @@ windows = { version = "0.61", features = [
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_System_Com",
+    # Required by IMMDevice::Activate, whose activation-params argument is a
+    # PROPVARIANT. Declared explicitly rather than inherited: this crate built
+    # without it only because Tauri's own `windows` dependency unified the
+    # feature in, which would break silently the day Tauri stopped needing it.
+    # (Verified by building the same call in a standalone crate: without this
+    # feature the method is gated out and resolves as "no method named Activate".)
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",

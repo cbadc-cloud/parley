@@ -22,6 +22,18 @@
 //!   the clock running and makes the loopback deliver continuous silence
 //!   instead of nothing.
 //!
+//!   This is not a precaution; it was measured. Capturing an idle machine for
+//!   8 s on Windows 10 (Realtek endpoint, 48 kHz stereo f32):
+//!
+//!   | silence keeper | packets | frames  |
+//!   |----------------|---------|---------|
+//!   | on             | 790     | 379,200 |
+//!   | off            | 0       | 0       |
+//!
+//!   With the keeper the loopback delivers continuous digital silence at the
+//!   correct rate; without it the capture thread sees nothing whatsoever and
+//!   the "them" STT session would never receive a byte.
+//!
 //! If setup fails this source logs, emits a warning to the frontend, and exits
 //! cleanly — the meeting continues mic-only, same as macOS.
 
