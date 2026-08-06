@@ -24,7 +24,16 @@ use crate::audio::TARGET_SAMPLE_RATE;
 
 const GEMINI_BASE: &str =
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-const DEFAULT_MODEL: &str = "gemini-2.0-flash-live-001";
+/// Google shut the Gemini 2.0 Flash family down on 2026-06-01, so the previous
+/// default (`gemini-2.0-flash-live-001`) now fails every session with
+/// `1008 ... is not found for API version v1beta, or is not supported for
+/// bidiGenerateContent`. Nothing in the app can work around it: no caller
+/// passes a `model`, so this constant is the only thing the Live API ever sees.
+///
+/// The setup frame itself did not need changing — `inputAudioTranscription` is
+/// still current, and `realtimeInput.mediaChunks` is deprecated but still
+/// accepted.
+const DEFAULT_MODEL: &str = "gemini-3.1-flash-live-preview";
 
 #[derive(Deserialize, Default)]
 struct GeminiTranscription {

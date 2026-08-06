@@ -69,7 +69,9 @@ impl SttProvider {
             Self::Deepgram => "nova-3",
             Self::AssemblyAI => "", // single streaming model, no id needed
             Self::OpenAI => "gpt-4o-transcribe",
-            Self::Gemini => "gemini-2.0-flash-live-001",
+            // Keep in step with gemini.rs's DEFAULT_MODEL — the 2.0 Flash
+            // family was shut down on 2026-06-01.
+            Self::Gemini => "gemini-3.1-flash-live-preview",
             // The relay forces the real model server-side; this is just the value
             // that rides in the (relayed) config frame.
             Self::Parley => "stt-rt-v5",
