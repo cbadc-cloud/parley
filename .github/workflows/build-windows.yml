@@ -58,22 +58,61 @@ jobs:
         shell: pwsh
         run: pwsh -File src-tauri/scripts/fetch-onnxruntime.ps1
 
-      - name: Build Parley
+      # Two editions, mirroring what release.yml produces on macOS:
+      #
+      #   oss   — VITE_PARLEY_CLOUD=false. No account/sync code, bring your own
+      #           provider keys. This is what the public GitHub release ships.
+      #   cloud — VITE_PARLEY_CLOUD=true + tauri.conf.cloud.json. Adds sign-in
+      #           and the hosted "Parley" transcription provider (relayed STT,
+      #           diarizing), and points the updater at the website feed.
+      #
+      # Both are built because the OSS edition silently hides the hosted
+      # provider — `STT_PROVIDERS.filter(p => p.id !== "parley" || CLOUD_ENABLED
+      # && cloudAuth)` — which looks like a missing feature rather than a
+      # deliberate edition difference.
+      - name: Build Parley (OSS edition)
         env:
-          # The GitHub build is the LOCAL-ONLY OSS edition — no account/sync code.
           VITE_PARLEY_CLOUD: "false"
         run: bun run tauri build --target x86_64-pc-windows-msvc
 
-      - name: Collect installer
+      - name: Collect OSS installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          # NSIS is the configured target (tauri.windows.conf.json); copy any
-          # MSI too if the config ever grows one.
-          Get-ChildItem -Path $bundle -Recurse -Include *.exe, *.msi |
-            ForEach-Object { Copy-Item $_.FullName artifacts/ }
+          Get-ChildItem -Path $bundle -Recurse -Include *.exe, *.msi | ForEach-Object {
+            $name = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+            $ext  = $_.Extension
+            Copy-Item $_.FullName "artifacts/$name-oss$ext"
+          }
+          Get-ChildItem artifacts | Format-Table Name, Length
+
+      - name: Clear bundle before the cloud build
+        # Both editions emit the same filename. Deleting first means a cloud
+        # build that fails to produce an installer cannot leave the OSS binary
+        # behind to be collected and mislabelled as cloud.
+        shell: pwsh
+        run: |
+          $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          if (Test-Path $bundle) { Remove-Item -Recurse -Force $bundle }
+
+      - name: Build Parley (cloud edition)
+        env:
+          VITE_PARLEY_CLOUD: "true"
+        run: bun run tauri build --config src-tauri/tauri.conf.cloud.json --target x86_64-pc-windows-msvc
+
+      - name: Collect cloud installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          # Anything without the -oss suffix is from the cloud build that just ran.
+          Get-ChildItem -Path $bundle -Recurse -Include *.exe, *.msi | ForEach-Object {
+            $name = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+            $ext  = $_.Extension
+            Copy-Item $_.FullName "artifacts/$name-cloud$ext"
+          }
           Get-ChildItem artifacts | Format-Table Name, Length
 
       - name: Upload installer
